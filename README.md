@@ -27,8 +27,12 @@ docker build -t noc-console .
      -v ~/.ssh:/home/noc/.ssh:ro \
      -v ./config:/app/config:ro \
      -v noc-data:/app/noc_console/data \
-     noc-console
+     <image>
    ```
+
+### Image name
+> 😺 GitHub image: `ghcr.io/ddella/noc-console:latest`
+> 🦊 GitLab image: `registry.gitlab.com/ddella/noc-console:latest`
 
 3. Open http://127.0.0.1:8810/noc/. If it does not start, look at `docker logs noc-console`.
 
