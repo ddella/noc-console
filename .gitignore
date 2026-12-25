@@ -1,0 +1,10 @@
+data/
+__pycache__/
+
+# Settings and secrets
+.env
+/config/
+inventory.yaml
+*.pem
+*.key
+*.crt

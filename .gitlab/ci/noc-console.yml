@@ -1,0 +1,71 @@
+---
+# Jobs that build the NOC console image. Included by .gitlab-ci.yml.
+
+.registry_login:
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+
+# Set the image tag once, so all jobs use the same date: <year>.<month>.<pipeline number>
+metadata:
+  stage: metadata
+  tags: [saas-linux-small-amd64]
+  script:
+    - |
+      {
+        echo "IMAGE_NAME=$CI_REGISTRY_IMAGE"
+        echo "IMAGE_TAG=$(date -u +%Y.%m).$CI_PIPELINE_IID"
+      } > image.env
+    - cat image.env
+  artifacts:
+    reports:
+      dotenv: image.env
+
+# Build on the amd64 and arm64 hosted runners, with a Docker daemon (dind) to build and run the image.
+build:
+  extends: .registry_login
+  stage: build
+  needs: [metadata]
+  parallel:
+    matrix:
+      - ARCH: amd64
+        RUNNER: saas-linux-small-amd64
+      - ARCH: arm64
+        RUNNER: saas-linux-small-arm64
+  tags: [$RUNNER]
+  services:
+    - docker:29-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+    BUILDX_NO_DEFAULT_ATTESTATIONS: 1
+  script:
+    - docker build --pull --build-arg "PYTHON_VERSION=$PYTHON_VERSION" --target test .
+    # RFC 3339 timestamp for the org.opencontainers.image.created label (busybox date has no --rfc-3339).
+    - RFC3339_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    - |
+      docker build \
+        --build-arg "PYTHON_VERSION=$PYTHON_VERSION" \
+        --build-arg "IMAGE_VERSION=$IMAGE_TAG" \
+        --build-arg "RFC3339_TIMESTAMP=$RFC3339_TIMESTAMP" \
+        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
+        --tag "$IMAGE_NAME:$IMAGE_TAG-$ARCH" \
+        .
+    - |
+      docker run --rm --entrypoint sh "$IMAGE_NAME:$IMAGE_TAG-$ARCH" \
+        -c 'whoami; uname -m; python --version; ssh -V; python -m noc_console --help'
+    - docker push "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
+
+# Join the amd64 and arm64 images into one multi-arch image.
+# imagetools talks to the registry directly, so no Docker daemon (dind) is needed.
+publish:
+  extends: .registry_login
+  stage: publish
+  needs: [metadata, build]
+  tags: [saas-linux-small-amd64]
+  script:
+    - |
+      docker buildx imagetools create \
+        --tag "$IMAGE_NAME:$IMAGE_TAG" \
+        --tag "$IMAGE_NAME:latest" \
+        "$IMAGE_NAME:$IMAGE_TAG-amd64" \
+        "$IMAGE_NAME:$IMAGE_TAG-arm64"
+    - docker buildx imagetools inspect "$IMAGE_NAME:$IMAGE_TAG"

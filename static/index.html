@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOC console</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme:dark; --bg:#0f1419; --panel:#161c23; --border:#26303b; --text:#d7dde4; --muted:#8b98a5;
+          --accent:#3fb6a8; --user:#1d3a4f; --bad:#e88080; --code:#0a0e12;
+          --mono:ui-monospace, Menlo, Consolas, monospace; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; height:100dvh; display:grid; grid-template:auto 1fr / 230px 1fr; background:var(--bg);
+         color:var(--text); font:15px/1.5 system-ui, sans-serif; }
+  button, input, textarea { font:inherit; color:inherit; }
+  button { background:var(--border); border:0; border-radius:6px; padding:6px 12px; cursor:pointer; }
+  button:hover { filter:brightness(1.2); }
+  button:disabled { opacity:.45; cursor:default; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  header { grid-column:1/-1; display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; padding:10px 16px;
+           background:var(--panel); border-bottom:1px solid var(--border); }
+  h1 { font-size:16px; margin:0; }
+  .muted { color:var(--muted); font-size:13px; }
+  .grow { flex:1; }
+  nav button[aria-pressed=true] { background:var(--accent); color:#06201c; font-weight:600; }
+  aside { overflow-y:auto; padding:12px 16px; border-right:1px solid var(--border); background:var(--panel); }
+  aside label { display:flex; gap:8px; align-items:center; font:13px/1.8 var(--mono); cursor:pointer; }
+  aside .dc { font-weight:700; margin-top:12px; }
+  aside .dev { padding-left:18px; }
+  input[type=checkbox] { accent-color:var(--accent); }
+  main { display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .log { flex:1; overflow-y:auto; padding:18px; }
+  .log > * { max-width:980px; margin:0 auto 12px; }
+  .box { padding:10px 14px; border:1px solid var(--border); border-radius:10px; background:var(--panel); overflow-x:auto; }
+  .question { background:var(--user); border-color:transparent; width:fit-content; margin-right:0; white-space:pre-wrap; }
+  .bad { color:var(--bad); }
+  .box p, .box ul { margin:0 0 8px; } .box ul { padding-left:22px; }
+  .box h3 { font-size:15px; margin:10px 0 4px; }
+  table { border-collapse:collapse; margin:0 0 8px; font-size:14px; }
+  td, th { border:1px solid var(--border); padding:3px 9px; text-align:left; }
+  code, pre { font-family:var(--mono); font-size:13px; }
+  pre { margin:6px 0; padding:10px; border-radius:6px; background:var(--code); overflow:auto; max-height:420px; }
+  details summary { cursor:pointer; font:13px/1.7 var(--mono); color:var(--muted); overflow-wrap:anywhere; }
+  .copy { font-size:13px; padding:2px 10px; }
+  .bar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; }
+  .result { position:relative; padding:6px 12px; } .result .copy { position:absolute; top:5px; right:12px; } .result summary { color:var(--text); }
+  .checks { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  form { display:flex; gap:10px; padding:12px 18px; border-top:1px solid var(--border); background:var(--panel); }
+  form textarea, form input { flex:1; min-width:0; resize:none; padding:9px 11px; background:var(--bg);
+                              border:1px solid var(--border); border-radius:8px; }
+  form input { font-family:var(--mono); font-size:14px; }
+  form button { background:var(--accent); color:#06201c; font-weight:600; padding:0 20px; }
+  @media (max-width:760px) {
+    body { grid-template:auto auto 1fr / 1fr; }
+    aside { max-height:26dvh; border-right:0; border-bottom:1px solid var(--border); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>NOC console</h1>
+  <nav>
+    <button id="tabAsk" aria-pressed="true">Ask</button>
+    <button id="tabRun" aria-pressed="false">Run a command</button>
+  </nav>
+  <span class="muted">Read-only</span>
+  <span class="muted grow" id="info"></span>
+  <button id="new">New conversation</button>
+</header>
+<aside>
+  <div class="muted" id="scope" role="status">Loading switches…</div>
+  <button id="refresh">Refresh list</button>
+  <div id="switches"></div>
+</aside>
+<main>
+  <div class="log" id="askLog" aria-live="polite"></div>
+  <div class="log" id="runLog" hidden></div>
+  <form id="askForm">
+    <textarea id="question" rows="2" maxlength="4000" aria-label="Question"
+      placeholder="Ask about the network. Enter to send, Shift+Enter for a new line"></textarea>
+    <button>Ask</button>
+  </form>
+  <form id="runForm" hidden>
+    <input id="command" maxlength="300" aria-label="Show command" autocomplete="off" spellcheck="false"
+      placeholder="show interfaces status | include connected">
+    <button>Run</button>
+  </form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const CHECKS = {
+  "BGP sessions down": "Are any BGP sessions down, in any VRF?",
+  "EVPN health": "Are all EVPN BGP sessions established?",
+  "MLAG health": "Is MLAG healthy on every leaf pair?",
+  "Interfaces down": "Which interfaces are down or errdisabled, and do any of them look unexpected?",
+  "EOS versions": "Are all switches running the same EOS version?",
+};
+// Relative to this page, so it also works behind a proxy; without any user:password@ part.
+const API = new URL("api/", location.href);
+API.username = API.password = "";
+let thread, names = [];
+
+// Everything from switches or the model is added as text, never as HTML.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+async function api(path, body) {
+  const response = await fetch(new URL(path, API), body && {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (response.ok) return response;
+  const detail = (await response.json().catch(() => ({}))).detail;
+  throw new Error(typeof detail === "string" ? detail : `Request failed (${response.status})`);
+}
+
+// --- small Markdown subset: headings, lists, tables, code, bold ---
+function inline(node, text) {
+  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+    if (/^\*\*.+\*\*$/.test(part)) node.append(el("strong", "", part.slice(2, -2)));
+    else if (/^`.+`$/.test(part)) node.append(el("code", "", part.slice(1, -1)));
+    else node.append(part);
+  }
+  return node;
+}
+function markdown(box, text) {
+  const lines = text.split("\n");
+  const cells = line => line.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim().startsWith("```")) {
+      const code = [];
+      while (++i < lines.length && !lines[i].trim().startsWith("```")) code.push(lines[i]);
+      box.append(el("pre", "", code.join("\n")));
+    } else if (line.trim().startsWith("|") && /^\s*\|?[\s:|-]*-[\s:|-]*$/.test(lines[i + 1] || "")) {
+      const table = el("table"), addRow = (tag, row) => {
+        const tr = el("tr");
+        for (const cell of cells(row)) tr.append(inline(el(tag), cell));
+        table.append(tr);
+      };
+      addRow("th", line);
+      for (i += 2; i < lines.length && lines[i].trim().startsWith("|"); i++) addRow("td", lines[i]);
+      i--;
+      box.append(table);
+    } else if (/^#{1,6}\s/.test(line)) {
+      box.append(inline(el("h3"), line.replace(/^#+\s*/, "")));
+    } else if (/^\s*[-*]\s+/.test(line)) {
+      if (box.lastChild?.tagName !== "UL") box.append(el("ul"));
+      const item = inline(el("li"), line.replace(/^\s*[-*]\s+/, ""));
+      item.style.marginLeft = Math.min(line.search(/\S/), 8) * 6 + "px";
+      box.lastChild.append(item);
+    } else if (line.trim()) {
+      box.append(inline(el("p"), line));
+    }
+  }
+}
+
+// --- switch list ---
+const selected = () => [...document.querySelectorAll(".dev input:checked")].map(i => i.value);
+function showScope() {
+  const count = selected().length;
+  $("scope").textContent = count ? `${count} of ${names.length} switches selected`
+                                 : `${names.length} switches. None selected means all.`;
+  for (const dc of document.querySelectorAll(".dc input")) {
+    const devices = [...dc.closest("section").querySelectorAll(".dev input")];
+    const on = devices.filter(d => d.checked).length;
+    dc.checked = on === devices.length;
+    dc.indeterminate = on > 0 && on < devices.length;
+  }
+}
+function checkbox(className, name) {
+  const label = el("label", className), input = el("input");
+  input.type = "checkbox";
+  input.value = name;
+  label.append(input, name);
+  return label;
+}
+async function loadSwitches() {
+  $("refresh").disabled = true;
+  try {
+    const before = new Set(selected());
+    names = (await (await api("switches")).json()).switches;
+    const groups = Object.groupBy(names, name => name.split("-")[0]);
+    $("switches").replaceChildren(...Object.entries(groups).map(([dc, devices]) => {
+      const section = el("section"), all = checkbox("dc", dc.toUpperCase());
+      section.append(all, ...devices.map(name => checkbox("dev", name)));
+      for (const input of section.querySelectorAll(".dev input")) input.checked = before.has(input.value);
+      all.firstChild.onchange = event => {
+        for (const input of section.querySelectorAll(".dev input")) input.checked = event.target.checked;
+      };
+      return section;
+    }));
+    showScope();
+  } catch (error) {
+    $("scope").textContent = error.message;
+  }
+  $("refresh").disabled = false;
+}
+$("switches").addEventListener("change", showScope);
+$("refresh").onclick = loadSwitches;
+
+// --- tabs ---
+function show(tab) {
+  for (const name of ["ask", "run"]) {
+    $(name + "Log").hidden = $(name + "Form").hidden = name !== tab;
+    $(name === "ask" ? "tabAsk" : "tabRun").setAttribute("aria-pressed", name === tab);
+  }
+  $("new").hidden = tab !== "ask";
+  $(tab === "ask" ? "question" : "command").focus();
+}
+$("tabAsk").onclick = () => show("ask");
+$("tabRun").onclick = () => show("run");
+
+// --- ask ---
+function newConversation() {
+  // crypto.randomUUID() only exists on HTTPS pages and localhost.
+  thread = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("");
+  const intro = el("div", "box"), checks = el("div", "checks");
+  intro.append(el("p", "", "Ask a question in plain English, or start with a common check. " +
+    "To narrow it down, select switches in the list. Open any command in an answer to see the raw output."));
+  for (const [title, question] of Object.entries(CHECKS)) {
+    const button = el("button", "", title);
+    button.title = question;
+    button.onclick = () => ask(question);
+    checks.append(button);
+  }
+  intro.append(checks);
+  $("askLog").replaceChildren(intro);
+}
+let asking = false;
+async function ask(question) {
+  if (asking || !question.trim()) return;
+  asking = true;
+  for (const button of document.querySelectorAll("#askForm button, #new, .checks button")) button.disabled = true;
+  const log = $("askLog"), switches = selected(), some = switches.length < names.length ? switches : [];
+  const scope = some.length ? `\n[${some.length > 4 ? some.length + " selected switches" : some.join(", ")}]` : "";
+  const steps = el("div"), status = el("div", "muted", "Working…"), calls = {};
+  log.append(el("div", "box question", question + scope), steps, status);
+  const started = Date.now();
+  const timer = setInterval(() => status.textContent = `Working… ${Math.round((Date.now() - started) / 1000)} s`, 1000);
+  const follow = () => log.scrollTop = log.scrollHeight;
+  let finished = false;
+  follow();
+  const handle = event => {
+    if (event.type === "tool_call") {
+      const details = el("details"), args = event.args;
+      details.append(el("summary", "", args.command
+        ? `${args.command}  →  ${[args.switches].flat().join(", ")}` : event.name.replace("_", " ")));
+      details.append(el("pre", "", "Waiting for the switches…"));
+      steps.append(calls[event.id] = details);
+    } else if (event.type === "tool_result" && calls[event.id]) {
+      calls[event.id].querySelector("pre").textContent = event.content;
+    } else if (event.type === "final") {
+      finished = true;
+      const box = el("div", "box");
+      markdown(box, event.text);
+      const bar = el("div", "muted bar");
+      bar.append(el("span", "", `${event.tokens.toLocaleString()} tokens` +
+        (event.cost ? ` · $${event.cost.toFixed(4)}` : "") + ` · ${Math.round((Date.now() - started) / 1000)} s`));
+      if (event.text) bar.append(copyButton("Copy", "Copy this answer", event.text));
+      box.append(bar);
+      status.before(box);
+    } else if (event.type === "error") {
+      throw new Error(event.message);
+    }
+    follow();
+  };
+  try {
+    const response = await api("chat", {thread, message: question, switches: some});
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (let chunk; !(chunk = await reader.read()).done;) {
+      const events = (buffer + chunk.value).split("\n\n");
+      buffer = events.pop();
+      for (const event of events) handle(JSON.parse(event.slice(6)));
+    }
+    if (!finished) throw new Error("The connection was lost before the answer was complete.");
+  } catch (error) {
+    status.before(el("div", "box bad", error.message));
+  }
+  clearInterval(timer);
+  status.remove();
+  asking = false;
+  for (const button of document.querySelectorAll("#askForm button, #new, .checks button")) button.disabled = false;
+  follow();
+}
+$("new").onclick = () => { newConversation(); $("question").focus(); };
+$("askForm").onsubmit = event => {
+  event.preventDefault();
+  if (asking) return;
+  ask($("question").value);
+  $("question").value = "";
+};
+$("question").onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $("askForm").requestSubmit();
+  }
+};
+
+// --- copy buttons ---
+async function copyText(text) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  // Browsers offer navigator.clipboard only over HTTPS or on localhost.
+  const area = el("textarea");
+  area.value = text;
+  area.style.cssText = "position:fixed; top:0; opacity:0";
+  document.body.append(area);
+  area.select();
+  const copied = document.execCommand("copy");
+  area.remove();
+  if (!copied) throw new Error("Copy refused by the browser");
+}
+function copyButton(label, name, text) {
+  const button = el("button", "copy", label);
+  button.type = "button";
+  button.setAttribute("aria-label", name);
+  button.onclick = async () => {
+    try {
+      await copyText(text);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Copy failed";
+    }
+    button.focus();
+    clearTimeout(button.timer);
+    button.timer = setTimeout(() => button.textContent = label, 2000);
+  };
+  return button;
+}
+
+// --- run a command ---
+$("runForm").onsubmit = async event => {
+  event.preventDefault();
+  const command = $("command").value.trim(), button = $("runForm").querySelector("button");
+  if (!command || button.disabled) return;
+  button.disabled = true;
+  const log = $("runLog"), status = el("div", "muted", "Running…");
+  log.replaceChildren(status);
+  try {
+    const switches = selected();
+    const {results} = await (await api("run", {switches: switches.length ? switches : ["*"], command})).json();
+    const failed = results.filter(r => !r.ok).length;
+    const bar = el("div", "muted bar");
+    bar.append(el("span", "",
+      `${command}  on ${results.length} switches` + (failed ? `, ${failed} failed` : "")));
+    if (results.length > 1) bar.append(copyButton("Copy all", "Copy the output of all switches",
+      results.map(r => `### ${r.switch}: ${command}\n${r.output || "(no output)"}\n`).join("\n")));
+    log.replaceChildren(bar);
+    for (const result of results) {
+      const details = el("details", "box result");
+      details.open = results.length <= 4 || !result.ok;
+      details.append(el("summary", result.ok ? "" : "bad", result.switch + (result.ok ? "" : ": failed")));
+      if (result.output) details.append(copyButton("Copy", `Copy the output of ${result.switch}`, result.output));
+      details.append(el("pre", "", result.output || "(no output)"));
+      log.append(details);
+    }
+  } catch (error) {
+    log.replaceChildren(el("div", "box bad", error.message));
+  }
+  button.disabled = false;
+};
+
+newConversation();
+loadSwitches();
+api("info").then(r => r.json()).then(info => $("info").textContent = info.model).catch(() => {});
+$("question").focus();
+</script>
+</body>
+</html>

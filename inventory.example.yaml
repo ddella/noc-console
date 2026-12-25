@@ -1,0 +1,14 @@
+# Copy this file to inventory.yaml in the folder ABOVE noc_console/, and set this in .env:
+#   SWITCH_INVENTORY=inventory.yaml
+# Do not put passwords here. Logins belong in .env.
+#
+# name:    what people see and type. The part before the first "-" is the group on the page.
+# address: IP address or host name, with :port if it is not the default (eapi: 443, ssh: 22).
+#          For eapi, it must match the switch's certificate.
+# driver:  eapi (default), ssh (see SSH_DRIVER.md), or docker with a container name as the address.
+switches:
+  - {name: dc1-spine1, address: 192.0.2.11}
+  - {name: dc1-leaf1a, address: dc1-leaf1a.example.net}
+  - {name: dc2-spine1, address: "192.0.2.21:8443"}
+  - {name: dc3-spine1, address: 192.0.2.31, driver: ssh}
+  - {name: lab-leaf1a, address: clab-netops-dc1-leaf1a, driver: docker}

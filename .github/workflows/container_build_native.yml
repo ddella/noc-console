@@ -1,0 +1,114 @@
+---
+# Builds the NOC console image for amd64 and arm64 on native runners (no QEMU).
+# GitHub version of .gitlab-ci.yml.
+
+name: Build NOC console container (native runners)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      python_version:
+        type: choice
+        required: true
+        description: "select Python version"
+        options: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        default: "3.14"
+
+jobs:
+  # Set the image name and tag once, so all jobs use the same date.
+  # Name: ghcr.io/<owner>/<repository> in lower case, tag: <year>.<month>.<build number>
+  image_metadata:
+    runs-on: ubuntu-26.04
+    permissions: {}
+    outputs:
+      image_name: ${{ steps.metadata.outputs.image_name }}
+      image_tag: ${{ steps.metadata.outputs.image_tag }}
+    steps:
+      - name: Set image name and tag 🏷️
+        id: metadata
+        run: |
+          {
+            echo "image_name=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "image_tag=$(date -u +%Y.%m).$GITHUB_RUN_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+
+  build_image:
+    needs: image_metadata
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_NAME: ${{ needs.image_metadata.outputs.image_name }}
+      IMAGE_TAG: ${{ needs.image_metadata.outputs.image_tag }}
+      BUILDX_NO_DEFAULT_ATTESTATIONS: 1
+      PYTHON_VERSION: ${{ inputs.python_version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout code ✅
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Login to GitHub Container Registry 🗝️
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Get RFC3339 timestamp for org.opencontainers.image.created label ⌚
+        run: echo "RFC3339_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Run tests 🧪
+        run: docker build --pull --build-arg "PYTHON_VERSION=$PYTHON_VERSION" --target test .
+
+      - name: Build image 🔨
+        run: |
+          docker build \
+            --build-arg "PYTHON_VERSION=$PYTHON_VERSION" \
+            --build-arg "IMAGE_VERSION=$IMAGE_TAG" \
+            --build-arg "RFC3339_TIMESTAMP=$RFC3339_TIMESTAMP" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "$IMAGE_NAME:$IMAGE_TAG-$ARCH" \
+            .
+
+      - name: Check image 🔍
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE_NAME:$IMAGE_TAG-$ARCH" \
+            -c 'whoami; uname -m; python --version; ssh -V; python -m noc_console --help'
+
+      - name: Push image 🚀
+        run: docker push "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
+
+  publish_manifest:
+    needs: [image_metadata, build_image]
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+    env:
+      IMAGE_NAME: ${{ needs.image_metadata.outputs.image_name }}
+      IMAGE_TAG: ${{ needs.image_metadata.outputs.image_tag }}
+    steps:
+      - name: Login to GitHub Container Registry 🗝️
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish multi-arch image 🏷️
+        run: |
+          docker buildx imagetools create \
+            --tag "$IMAGE_NAME:$IMAGE_TAG" \
+            --tag "$IMAGE_NAME:latest" \
+            "$IMAGE_NAME:$IMAGE_TAG-amd64" \
+            "$IMAGE_NAME:$IMAGE_TAG-arm64"
+          docker buildx imagetools inspect "$IMAGE_NAME:$IMAGE_TAG"

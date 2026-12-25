@@ -1,0 +1,10 @@
+# Nothing goes into the image unless it is listed here, so secrets and logs cannot end up in it.
+*
+!*.py
+!LICENSE
+!requirements.txt
+!inventory.example.yaml
+!drivers
+!static
+!tests
+**/__pycache__

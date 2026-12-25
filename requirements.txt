@@ -1,0 +1,7 @@
+langchain>=1.7
+langchain-openrouter>=0.3
+python-dotenv
+fastapi
+uvicorn
+httpx
+pyyaml
